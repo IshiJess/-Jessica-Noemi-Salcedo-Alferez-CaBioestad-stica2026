@@ -1,0 +1,1879 @@
+---
+title: "Agroecología: maíz, suelo donante y frass de mosca soldado negra"
+subtitle: "Efecto del tipo y la concentración de frass de *Hermetia illucens* y de la concentración de suelo donante sobre la emergencia y el crecimiento de *Zea mays*"
+author:
+  - Jessica Noemí Salcedo Alferez
+  - Elisa Paulina Gutierrez Marquez
+  - Juan Carlos Ramirez Mendoza
+date: today
+lang: es
+format:
+  html:
+    theme: flatly
+    toc: true
+    toc-location: left
+    toc-depth: 3
+    toc-title: "Contenido"
+    code-fold: true
+    code-summary: "Ver código R"
+    code-tools: true
+    smooth-scroll: true
+    embed-resources: true
+    fig-width: 8
+    fig-height: 5
+    fig-align: center
+    grid:
+      sidebar-width: 260px
+      body-width: 1000px
+      margin-width: 80px
+execute:
+  warning: false
+  message: false
+---
+
+```{=html}
+<style>
+main.content p { text-align: justify; }
+table caption { caption-side: top; font-weight: 600; color: #2c3e50; }
+.table { font-size: 0.9em; }
+.panel-tabset .nav-link { font-weight: 600; }
+.callout { font-size: 0.95em; }
+</style>
+```
+
+# Resumen metodológico
+
+El presente documento analiza un experimento de invernadero en el que plantas de maíz (*Zea mays*) crecieron bajo combinaciones de **tipo de frass** de mosca soldado negra (control, húmedo, seco y autoclavado), **concentración de frass** (0 a 20 %, y 100 % en una celda aparte) y **concentración de suelo donante** (0 a 100 %). Se registraron la emergencia, los días a emergencia, la altura (cm), el número de hojas del collar y la presencia de hongos en cinco mediciones sucesivas (M1 a M5).
+
+La estrategia analítica es la siguiente:
+
+1. **Estadística descriptiva** por tratamiento (media ± error estándar, EE, y tamaño de muestra *n*).
+2. **Modelos lineales mixtos** (LMM, paquete `lme4` con grados de libertad de Satterthwaite de `lmerTest`) para variables continuas, con efectos aleatorios de réplica y de planta (medidas repetidas).
+3. **Modelos lineales generalizados mixtos** (GLMM) para variables binarias y de conteo, con una alternativa automática (corrección de Firth) cuando el modelo binomial presenta separación completa.
+4. **Comparaciones planificadas**: tendencias por tipo de frass y contrastes de Dunnett contra el control (`emmeans`).
+5. **Diagnóstico de residuales** mediante simulación (`DHARMa`) para validar los supuestos de cada modelo.
+6. **Análisis exploratorio univariado de la altura final (M5)**: distribuciones, ANOVA de una vía con pruebas de Tukey y letras de agrupamiento, y comparación de modelos lineales mediante el criterio de información de Akaike (AIC).
+
+Este reporte integra y amplía el código base de la asignatura de bioestadística (análisis exploratorio de M5) con los modelos mixtos, los análisis de emergencia, de tasa de crecimiento, de hongos y de hojas del collar, y con tablas y gráficas de presentación.
+
+::: {.callout-note}
+## Cómo interpretar las pruebas
+Un valor *p* < 0.05 indica evidencia estadística contra la hipótesis nula de ausencia de efecto. Debe interpretarse junto con el **tamaño del efecto** y su **intervalo de confianza (IC) del 95 %**, pues un efecto estadísticamente detectable no es necesariamente relevante desde el punto de vista agronómico.
+:::
+
+# Configuración del entorno
+
+```{r}
+#| label: setup
+
+library(tidyverse)   # incluye lubridate, purrr, tibble
+library(lme4)
+library(lmerTest)
+library(emmeans)
+library(DHARMa)
+library(knitr)
+
+set.seed(123)
+
+# ---- Tema gráfico único ----
+theme_set(
+  theme_bw() +
+    theme(
+      plot.title       = element_text(size = 15, face = "bold"),
+      plot.subtitle    = element_text(size = 11, color = "grey30"),
+      axis.text        = element_text(size = 12),
+      axis.title       = element_text(size = 13, face = "bold"),
+      legend.title     = element_text(size = 13, face = "bold"),
+      legend.text      = element_text(size = 12),
+      strip.text       = element_text(size = 12, face = "bold"),
+      strip.background = element_rect(fill = "grey92"),
+      panel.grid.minor = element_blank()
+    )
+)
+
+col_tipo <- c("1.Control" = "firebrick2", "2.Húmedo" = "forestgreen",
+              "3.Seco" = "khaki4", "4.Autoclavado" = "plum")
+
+col_frass <- c("0" = "palegreen", "1" = "turquoise3", "2" = "goldenrod3",
+               "5" = "brown3", "10" = "steelblue", "20" = "darkslateblue",
+               "100" = "chocolate3")
+
+col_suelo <- c("0" = "brown4", "2.5" = "darkgoldenrod3", "5" = "orange",
+               "10" = "rosybrown3", "20" = "violetred3", "100" = "yellowgreen")
+
+# ---- Ayudantes de presentación ----
+
+# Media ± EE como texto ("—" si no hay datos)
+fmt_ee <- function(x, d = 2) {
+  x <- x[is.finite(x)]
+  n <- length(x)
+  if (n == 0) return("—")
+  if (n == 1) return(sprintf("%.*f", d, x))
+  sprintf("%.*f ± %.*f", d, mean(x), d, sd(x) / sqrt(n))
+}
+
+# Tabla HTML uniforme: redondeo, valores p formateados y estilo profesional
+tabla <- function(x, caption, digits = 2, scroll = FALSE) {
+  x  <- as.data.frame(x, check.names = FALSE)
+  pc <- grep("^(p\\.value|Pr\\(|Valor p)", names(x), value = TRUE)
+  for (p in pc) x[[p]] <- format.pval(x[[p]], digits = 3, eps = 0.001)
+  num     <- vapply(x, is.numeric, logical(1))
+  num[pc] <- TRUE
+  k <- knitr::kable(x, format = "html", caption = caption, digits = digits,
+                    align = ifelse(num, "r", "l"), row.names = FALSE,
+                    table.attr = 'class="table table-striped table-hover table-sm"')
+  if (requireNamespace("kableExtra", quietly = TRUE)) {
+    k <- kableExtra::kable_styling(k, full_width = FALSE, position = "center",
+                                   bootstrap_options = c("striped", "hover", "condensed"))
+    if (scroll) k <- kableExtra::scroll_box(k, height = "450px")
+  }
+  k
+}
+
+# Tabla de ANOVA (anova() de un modelo, o comparación entre dos modelos)
+tab_anova <- function(a, caption) {
+  tabla(tibble::rownames_to_column(as.data.frame(a), "Término"), caption, digits = 3)
+}
+
+# Tabla de coeficientes fijos; exp_label = "OR" o "RR" agrega exp(Estimate)
+tab_coef <- function(m, caption, exp_label = NULL, terminos = NULL, scroll = FALSE) {
+  cf <- tibble::rownames_to_column(as.data.frame(coef(summary(m)), check.names = FALSE), "Término")
+  if (!is.null(terminos)) cf <- cf[cf$Término %in% terminos, ]
+  if (!is.null(exp_label)) cf[[exp_label]] <- exp(cf$Estimate)
+  tabla(cf, caption, digits = 3, scroll = scroll)
+}
+
+# ---- Ayudantes de modelado seguro ----
+
+# Ejecuta `expr` solo si el modelo existe; de lo contrario avisa sin abortar el render
+con_modelo <- function(m, expr) {
+  if (is.null(m)) {
+    cat("Modelo no estimable con los datos disponibles.\n")
+    invisible(NULL)
+  } else expr
+}
+
+# Diagnóstico de residuales simulados (DHARMa)
+diagnostico <- function(m) {
+  con_modelo(m, tryCatch(plot(simulateResiduals(m, n = 250, seed = 123)),
+                         error = \(e) cat("No se pudo calcular el diagnóstico DHARMa.\n")))
+}
+
+# Matriz de diseño de efectos fijos de rango completo
+rango_ok <- function(f, data) {
+  X <- model.matrix(lme4::nobars(f), data)
+  nrow(X) > ncol(X) && qr(X)$rank == ncol(X)
+}
+
+# Ajusta el primer LMM de una lista (de la fórmula más compleja a la más simple)
+# cuyo diseño sea de rango completo y que no dé error. Devuelve NULL si ninguno sirve.
+primer_modelo_valido <- function(formulas, data, fit = lmer) {
+  for (f in formulas) {
+    if (!rango_ok(f, data)) next
+    m <- tryCatch(suppressWarnings(fit(f, data = data)), error = \(e) NULL)
+    if (!is.null(m)) {
+      message("Modelo usado: ", paste(deparse(formula(m)), collapse = " "))
+      return(m)
+    }
+  }
+  message("Ninguna fórmula produjo un modelo válido con estos datos.")
+  NULL
+}
+
+# GLMM binomial con respaldo automático ante separación o falta de convergencia:
+# regresión logística con corrección de Firth (paquete brglm2), sin efectos aleatorios.
+ajusta_binomial <- function(f_mixta, data, f_fija = NULL, data_fija = data,
+                            separacion = FALSE) {
+  m <- tryCatch(
+    suppressWarnings(glmer(f_mixta, family = binomial, data = data,
+                           control = glmerControl(optimizer = "bobyqa",
+                                                  optCtrl = list(maxfun = 1e5)))),
+    error = \(e) NULL)
+  ok <- !is.null(m) &&
+    is.null(m@optinfo$conv$lme4$messages) &&
+    isTRUE(max(coef(summary(m))[, "Std. Error"], na.rm = TRUE) < 10) &&
+    !separacion
+  if (ok) return(list(modelo = m, tipo = "GLMM binomial (liga logit, efectos aleatorios)"))
+
+  if (!is.null(f_fija) && requireNamespace("brglm2", quietly = TRUE)) {
+    mf <- tryCatch(
+      suppressWarnings(glm(f_fija, family = binomial, data = data_fija,
+                           method = brglm2::brglmFit)),
+      error = \(e) NULL)
+    if (!is.null(mf))
+      return(list(modelo = mf,
+                  tipo = "Regresión logística con corrección de Firth (sin efectos aleatorios)"))
+  }
+  list(modelo = m,
+       tipo = if (is.null(m)) "no estimable"
+              else "GLMM binomial (con advertencias de convergencia o separación; interpretar con cautela)")
+}
+```
+
+# Datos
+
+## Carga y limpieza
+
+Los datos se organizan en formato **largo** (una fila por planta y por medición), de modo que todas las mediciones puedan modelarse conjuntamente como medidas repetidas.
+
+```{r}
+#| label: datos
+
+growth_raw <- read.csv("data_input/Maiz_Growth_final.csv")
+meta_raw   <- read.csv("data_input/Meta.csv")
+
+# Metadatos: una fila por planta (R1:R6 son los IDs de las 6 réplicas)
+meta <- meta_raw |>
+  drop_na(ID) |>
+  filter(Planta == "Maíz") |>
+  dplyr::select(Soil = Concentración.Suelo.Donante..,
+                Frass.Type = Frass.MSN,
+                Frass.Conc = Concentración.Frass..,
+                R1:R6) |>
+  pivot_longer(R1:R6, names_to = "Rep", values_to = "ID") |>
+  dplyr::select(-Rep) |>
+  mutate(Soil = as.numeric(Soil), Frass.Conc = as.numeric(Frass.Conc))
+
+# Crecimiento en formato largo: M1..M5 -> filas
+# (cuando exista M6 basta con cambiar [1-5] por [1-6])
+growth_long <- growth_raw |>
+  dplyr::select(ID, Replica, Sowing_date, VE_date,
+                matches("^M[1-5]_(date|height_cm|collar_leaves|fungi)$")) |>
+  pivot_longer(matches("^M[1-5]_"),
+               names_to = c("Medicion", ".value"),
+               names_pattern = "(M[1-5])_(.*)")
+
+dat <- growth_long |>
+  left_join(meta, by = "ID") |>
+  mutate(
+    # VE_date = "N" significa que la planta nunca emergió
+    VE         = suppressWarnings(ymd(VE_date)),
+    dias       = as.numeric(ymd(date) - ymd(Sowing_date)),
+    dias10     = dias / 10,                      # mejora la convergencia
+    dias_VE    = as.numeric(VE - ymd(Sowing_date)),
+    Frass.Type = factor(Frass.Type),
+    Soil.F     = factor(Soil),
+    Frass.F    = factor(Frass.Conc),
+    logFC      = ifelse(Frass.Conc > 0, log(Frass.Conc), NA_real_),
+    fungi.F    = factor(fungi, levels = c(0, 1), labels = c("Ausencia", "Presencia"))
+  )
+
+stopifnot(!anyNA(dat$Frass.Type))   # todas las plantas encontraron su tratamiento
+```
+
+## Subconjuntos y tabla de una fila por planta
+
+```{r}
+#| label: subconjuntos
+
+# dat_exp: control + frass de 1 a 20 % (sin suelo 100 % ni frass 100 %)
+dat_exp <- dat |> filter(Soil < 100, Frass.Conc <= 20) |> droplevels()
+
+# main: solo tratamientos con frass (diseño factorial completo) y planta con altura
+main <- dat_exp |> filter(Frass.Conc > 0, !is.na(height_cm)) |> droplevels()
+
+# Altura en la última medición (M5) y media del control
+M5_exp        <- dat_exp |> filter(Medicion == "M5", !is.na(height_cm))
+media_control <- mean(M5_exp$height_cm[M5_exp$Frass.Conc == 0])
+
+# Una fila por planta: emergencia, alturas inicial (M1) y final (M5), hojas, hongos
+pl <- dat |>
+  group_by(ID, Replica, Soil, Soil.F, Frass.Type, Frass.Conc, Frass.F) |>
+  summarise(
+    emergio  = as.integer(any(!is.na(VE))),
+    dias_VE  = first(dias_VE),
+    d_M1     = dias[Medicion == "M1"][1],
+    h_M1     = height_cm[Medicion == "M1"][1],
+    d_M5     = dias[Medicion == "M5"][1],
+    h_M5     = height_cm[Medicion == "M5"][1],
+    hojas_M5 = collar_leaves[Medicion == "M5"][1],
+    hongo    = if (all(is.na(fungi))) NA_real_ else max(fungi, na.rm = TRUE),
+    .groups  = "drop"
+  ) |>
+  mutate(logFC = ifelse(Frass.Conc > 0, log(Frass.Conc), NA_real_),
+         AGR   = (h_M5 - h_M1) / (d_M5 - d_M1))   # tasa de crecimiento absoluto (cm/día)
+
+# Tabla de emergencia: incluye logFC para que el modelo binomial la encuentre
+emerg <- pl |>
+  dplyr::select(ID, Replica, Soil, Soil.F, Frass.Type, Frass.Conc, Frass.F,
+                logFC, emergio, dias_VE)
+
+glimpse(dat)
+```
+
+# Diseño experimental
+
+El diseño no es un factorial completo: el **suelo 100 %** contiene únicamente controles y el **frass 100 %** solo se aplicó con suelo 0 %. Por ello ambas celdas se excluyen de los modelos principales y se describen aparte.
+
+::: {.panel-tabset}
+
+### Frass: tipo × concentración
+
+```{r}
+#| label: diseno-frass
+
+dat |>
+  distinct(ID, Soil, Frass.Type, Frass.Conc) |>
+  count(Frass.Type, Frass.Conc, name = "plantas") |>
+  pivot_wider(names_from = Frass.Conc, values_from = plantas, values_fill = 0L) |>
+  rename(`Tipo de frass` = Frass.Type) |>
+  tabla("Número de plantas por tipo de frass (filas) y concentración de frass, % (columnas)")
+```
+
+### Suelo donante × tipo de frass
+
+```{r}
+#| label: diseno-suelo
+
+dat |>
+  distinct(ID, Soil, Frass.Type) |>
+  count(Soil, Frass.Type, name = "plantas") |>
+  pivot_wider(names_from = Frass.Type, values_from = plantas, values_fill = 0L) |>
+  rename(`Suelo donante (%)` = Soil) |>
+  tabla("Número de plantas por concentración de suelo donante, % (filas) y tipo de frass (columnas)")
+```
+
+:::
+
+# Estadística descriptiva
+
+La tabla maestra resume cada combinación de tipo de frass, concentración de frass y suelo donante. La **emergencia** es el porcentaje de plantas con fecha de emergencia registrada; los **días a emergencia** se calculan solo sobre plantas emergidas; **altura** y **hojas del collar** corresponden a la medición final (M5); la **incidencia de hongos** es el porcentaje de plantas con presencia de hongos en al menos una medición. Las variables continuas se presentan como media ± EE.
+
+```{r}
+#| label: tabla-maestra
+
+pl |>
+  group_by(Frass.Type, Frass.Conc, Soil) |>
+  summarise(
+    n = n(),
+    `Emergencia (%)`                    = 100 * mean(emergio),
+    `Días a emergencia (media ± EE)`    = fmt_ee(dias_VE, 1),
+    `Altura M5, cm (media ± EE)`        = fmt_ee(h_M5, 1),
+    `Hojas del collar M5 (media ± EE)`  = fmt_ee(hojas_M5, 2),
+    `Incidencia de hongos (%)`          = if (all(is.na(hongo))) NA_real_
+                                          else 100 * mean(hongo, na.rm = TRUE),
+    .groups = "drop") |>
+  arrange(Frass.Type, Frass.Conc, Soil) |>
+  rename(`Tipo de frass` = Frass.Type, `Frass (%)` = Frass.Conc,
+         `Suelo donante (%)` = Soil) |>
+  tabla("Estadística descriptiva por tratamiento", digits = 1, scroll = TRUE)
+```
+
+# Emergencia
+
+Las plantas con `VE_date = "N"` nunca emergieron y, por tanto, carecen de altura. Esto constituye un **resultado del experimento** y no un dato perdido al azar.
+
+## Descripción
+
+::: {.panel-tabset}
+
+### Tabla
+
+```{r}
+#| label: emergencia-tabla
+
+emerg |>
+  group_by(Frass.Type, Frass.F) |>
+  summarise(n = n(), emergidas = sum(emergio),
+            `Emergencia (proporción)` = mean(emergio), .groups = "drop") |>
+  rename(`Tipo de frass` = Frass.Type, `Frass (%)` = Frass.F) |>
+  tabla("Emergencia por tipo y concentración de frass", digits = 2)
+```
+
+### Gráfica
+
+```{r}
+#| label: emergencia-grafica
+
+ggplot(emerg, aes(Frass.F, emergio, fill = Frass.Type)) +
+  stat_summary(fun = mean, geom = "col", position = position_dodge(0.9), color = "black") +
+  stat_summary(fun.data = mean_se, geom = "errorbar",
+               position = position_dodge(0.9), width = 0.25) +
+  scale_fill_manual(values = col_tipo) +
+  labs(title = "Proporción de plantas emergidas",
+       subtitle = "Barras: proporción observada; líneas: ± EE",
+       x = "Concentración de frass (%)", y = "Proporción", fill = "Tipo de frass")
+```
+
+:::
+
+## Modelo binomial de emergencia
+
+Se evalúa si la probabilidad de emergencia depende del tipo de frass, de la concentración (escala logarítmica) y del suelo donante, con la réplica como efecto aleatorio. Los coeficientes se expresan como **razones de momios** (*odds ratio*, OR): valores mayores que 1 indican mayor probabilidad de emergencia.
+
+Si la emergencia es casi total (≥ 95 %) en el intervalo de 1 a 20 % de frass, el modelo binomial ordinario presenta **separación completa** (coeficientes enormes y errores estándar inflados). El código detecta esta situación y cambia automáticamente a la corrección de Firth; en tal caso la tabla descriptiva es el resultado principal.
+
+```{r}
+#| label: emergencia-modelo
+
+# Datos del modelo: solo el factorial (frass 1-20 %, suelo < 100 %)
+emerg_m <- emerg |>
+  filter(Frass.Conc > 0, Frass.Conc <= 20, Soil < 100) |>
+  droplevels() |>
+  mutate(logFC = log(Frass.Conc))
+
+# Diagnóstico previo de separación: proporciones marginales de 0 o 1, o emergencia global extrema
+prop_marg <- bind_rows(
+  emerg_m |> group_by(termino = paste(Frass.Type, Frass.F)) |>
+    summarise(p = mean(emergio), .groups = "drop"),
+  emerg_m |> group_by(termino = paste("Suelo", Soil.F)) |>
+    summarise(p = mean(emergio), .groups = "drop"))
+separacion <- any(prop_marg$p %in% c(0, 1)) ||
+  mean(emerg_m$emergio) > 0.95 || mean(emerg_m$emergio) < 0.05
+
+aj_emerg <- ajusta_binomial(
+  emergio ~ Frass.Type * logFC + Soil.F + (1 | Replica),
+  data = emerg_m,
+  f_fija = emergio ~ Frass.Type * logFC + Soil.F,
+  separacion = separacion)
+m_emerg <- aj_emerg$modelo
+
+cat("Separación o casi-separación detectada:", separacion, "\n")
+cat("Modelo reportado:", aj_emerg$tipo, "\n")
+```
+
+::: {.panel-tabset}
+
+### Coeficientes (OR)
+
+```{r}
+#| label: emergencia-coef
+
+con_modelo(m_emerg, tab_coef(m_emerg, "Modelo de emergencia: coeficientes y razones de momios (OR)",
+                             exp_label = "OR"))
+```
+
+### Diagnóstico DHARMa
+
+```{r}
+#| label: emergencia-diag
+#| fig-height: 5
+#| fig-width: 9
+
+diagnostico(m_emerg)
+```
+
+:::
+
+## Días a emergencia
+
+Entre las plantas emergidas se compara el tiempo transcurrido desde la siembra mediante un modelo lineal mixto. Un coeficiente positivo indica emergencia más tardía.
+
+::: {.panel-tabset}
+
+### Gráfica
+
+```{r}
+#| label: dias-emergencia
+
+ggplot(emerg |> filter(!is.na(dias_VE)), aes(Frass.F, dias_VE, fill = Frass.Type)) +
+  geom_boxplot(alpha = 0.7, outlier.shape = NA) +
+  geom_point(position = position_jitterdodge(jitter.width = 0.15, dodge.width = 0.75),
+             alpha = 0.35, size = 1) +
+  scale_fill_manual(values = col_tipo) +
+  labs(title = "Días a emergencia", x = "Concentración de frass (%)",
+       y = "Días desde la siembra", fill = "Tipo de frass")
+```
+
+### Modelo (ANOVA)
+
+```{r}
+#| label: dias-emergencia-modelo
+
+dat_dve <- emerg_m |> filter(!is.na(dias_VE)) |> droplevels()
+
+m_dve <- primer_modelo_valido(
+  list(dias_VE ~ Frass.Type * logFC + Soil.F + (1 | Replica),
+       dias_VE ~ Frass.Type + logFC + Soil.F + (1 | Replica),
+       dias_VE ~ Frass.Type + logFC + (1 | Replica)),
+  data = dat_dve)
+
+con_modelo(m_dve, tab_anova(anova(m_dve), "ANOVA (Satterthwaite) de los días a emergencia"))
+```
+
+### Diagnóstico DHARMa
+
+```{r}
+#| label: dias-emergencia-diag
+#| fig-height: 5
+#| fig-width: 9
+
+diagnostico(m_dve)
+```
+
+:::
+
+# Crecimiento en el tiempo
+
+Esta sección presenta la dinámica de la altura y su relación con la dosis de frass y con el suelo donante. Los puntos y las líneas representan la **media ± EE**.
+
+::: {.panel-tabset}
+
+### Trayectorias
+
+```{r}
+#| label: trayectorias
+#| fig-height: 6
+#| fig-width: 10
+
+ggplot(dat_exp |> filter(!is.na(height_cm)),
+       aes(dias, height_cm, color = Frass.F, group = Frass.F)) +
+  stat_summary(fun = mean, geom = "line", linewidth = 1) +
+  stat_summary(fun.data = mean_se, geom = "pointrange") +
+  facet_wrap(~ Frass.Type) +
+  scale_color_manual(values = col_frass) +
+  labs(title = "Altura en el tiempo", x = "Días desde la siembra",
+       y = "Altura (cm)", color = "Frass (%)")
+```
+
+### Dosis-respuesta (M5)
+
+```{r}
+#| label: dosis-m5
+
+ggplot(M5_exp |> filter(Frass.Conc > 0),
+       aes(Frass.Conc, height_cm, color = Frass.Type)) +
+  geom_jitter(width = 0.03, alpha = 0.25) +
+  stat_summary(fun = mean, geom = "line", linewidth = 1.1) +
+  stat_summary(fun.data = mean_se, geom = "pointrange") +
+  geom_hline(yintercept = media_control, linetype = "dashed") +
+  scale_x_log10(breaks = c(1, 2, 5, 10, 20)) +
+  scale_color_manual(values = col_tipo) +
+  labs(title = "Altura en M5 vs concentración de frass",
+       subtitle = "Línea punteada: media del control",
+       x = "Concentración de frass (%, escala log)", y = "Altura (cm)",
+       color = "Tipo de frass")
+```
+
+### Suelo donante (M5)
+
+```{r}
+#| label: suelo-m5
+#| fig-height: 5
+#| fig-width: 10
+
+ggplot(M5_exp, aes(Soil.F, height_cm, fill = Soil.F)) +
+  geom_boxplot(alpha = 0.7, show.legend = FALSE) +
+  stat_summary(fun = mean, geom = "point", shape = 23, size = 3, fill = "white") +
+  facet_wrap(~ Frass.Type) +
+  scale_fill_manual(values = col_suelo) +
+  labs(title = "Altura en M5 vs suelo donante",
+       x = "Suelo donante (%)", y = "Altura (cm)")
+```
+
+### Frass × suelo: mapa de calor
+
+El mapa de calor muestra la altura media en M5 para cada combinación de concentración de frass (eje horizontal) y de suelo donante (eje vertical), separada por tipo de frass. Las celdas vacías corresponden a combinaciones no incluidas en el diseño o sin plantas con medición.
+
+```{r}
+#| label: heatmap
+#| fig-height: 6
+#| fig-width: 10
+
+hm <- M5_exp |>
+  filter(Frass.Conc > 0) |>
+  group_by(Frass.Type, Frass.F, Soil.F) |>
+  summarise(media = mean(height_cm), n = n(), .groups = "drop") |>
+  mutate(txt = ifelse(media > median(media), "black", "white"))
+
+ggplot(hm, aes(Frass.F, Soil.F, fill = media)) +
+  geom_tile(color = "white", linewidth = 0.8) +
+  geom_text(aes(label = sprintf("%.1f", media), color = txt), size = 3.6) +
+  scale_color_identity() +
+  scale_fill_viridis_c(name = "Altura M5\n(cm)") +
+  facet_wrap(~ Frass.Type) +
+  labs(title = "Efecto combinado de frass × suelo donante sobre la altura final",
+       x = "Concentración de frass (%)", y = "Suelo donante (%)")
+```
+
+### Frass × suelo: perfiles
+
+Los perfiles permiten evaluar visualmente una **interacción**: si las líneas de los distintos suelos no son paralelas, el efecto del frass depende de la concentración de suelo donante.
+
+```{r}
+#| label: perfiles
+#| fig-height: 6
+#| fig-width: 10
+
+ggplot(M5_exp |> filter(Frass.Conc > 0),
+       aes(Frass.F, height_cm, color = Soil.F, group = Soil.F)) +
+  stat_summary(fun = mean, geom = "line", linewidth = 1) +
+  stat_summary(fun.data = mean_se, geom = "pointrange") +
+  facet_wrap(~ Frass.Type) +
+  scale_color_manual(values = col_suelo) +
+  labs(title = "Perfiles de altura en M5 por suelo donante",
+       x = "Concentración de frass (%)", y = "Altura (cm)", color = "Suelo (%)")
+```
+
+:::
+
+# Altura final (M5): análisis exploratorio
+
+Esta sección integra el análisis base de bioestadística sobre la altura en la última medición (M5): distribuciones, ANOVA de una vía con pruebas de Tukey y comparación de modelos por AIC. Es un análisis **exploratorio**: trata cada planta como observación independiente y no incorpora la réplica como efecto aleatorio ni el tiempo, por lo que la inferencia principal corresponde a los modelos mixtos de las secciones siguientes. Se conserva el suelo donante al 100 % (solo con controles) y se excluye el frass al 100 %, igual que en el análisis base.
+
+```{r}
+#| label: m5-datos
+
+M5u   <- dat |> filter(Medicion == "M5", !is.na(height_cm), Frass.Conc != 100) |> droplevels()
+M5_sc <- M5u |> filter(Frass.Type != "1.Control") |> droplevels()   # sin controles
+
+# ANOVA de una vía + Tukey (multcomp) con letras de agrupamiento.
+# Se usa multcomp:: sin library() para que MASS no enmascare dplyr::select.
+anova_tukey <- function(data, factor_col, y = "height_cm") {
+  d   <- droplevels(data)
+  fit <- aov(reformulate(factor_col, response = y), data = d)
+  tuk <- multcomp::glht(fit, linfct = do.call(multcomp::mcp, setNames(list("Tukey"), factor_col)))
+  L   <- multcomp::cld(tuk)$mcletters$Letters
+  st  <- summary(tuk)$test
+  list(fit    = fit,
+       anova  = anova(fit),
+       tukey  = tibble(Contraste = names(st$coefficients),
+                       `Diferencia (cm)` = unname(st$coefficients),
+                       EE = unname(st$sigma), t = unname(st$tstat),
+                       `Valor p` = as.numeric(st$pvalues)),
+       letras = tibble(nivel = names(L), letra = unname(L)))
+}
+
+# Boxplot + puntos + media (rombo) + media global (línea roja) + letras de Tukey
+plot_letras <- function(data, x, pal, letras, xlab, titulo, y = "height_cm") {
+  res <- data |>
+    group_by(nivel = as.character(.data[[x]])) |>
+    summarise(media = mean(.data[[y]]), pos = max(.data[[y]]), .groups = "drop") |>
+    left_join(letras, by = "nivel")
+  ggplot(data, aes(.data[[x]], .data[[y]], color = .data[[x]])) +
+    geom_boxplot(show.legend = FALSE, outlier.shape = NA) +
+    geom_jitter(width = 0.12, alpha = 0.3, size = 1, show.legend = FALSE) +
+    geom_hline(yintercept = mean(data[[y]]), color = "red", linetype = "dashed") +
+    geom_point(data = res, aes(nivel, media), inherit.aes = FALSE,
+               shape = 23, fill = "white", color = "firebrick", size = 3) +
+    geom_text(data = res, aes(nivel, pos, label = letra), inherit.aes = FALSE,
+              vjust = -0.6, size = 6) +
+    scale_color_manual(values = pal) +
+    scale_y_continuous(expand = expansion(mult = c(0.02, 0.12))) +
+    labs(title = titulo,
+         subtitle = "Rombo: media; línea roja: media global; letras iguales = sin diferencia (Tukey, α = 0.05)",
+         x = xlab, y = "Altura (cm)")
+}
+
+# Densidad de la altura según un factor
+dens <- function(fill_var, pal, lab) {
+  ggplot(M5u, aes(height_cm, fill = .data[[fill_var]])) +
+    geom_density(alpha = 0.3) +
+    scale_fill_manual(values = pal) +
+    labs(title = "Distribución de la altura en M5", x = "Altura (cm)", y = "Densidad", fill = lab)
+}
+```
+
+## Plantas sin altura en M5
+
+Las plantas sin altura en M5 corresponden a plantas que no emergieron o murieron antes de la medición. Son un resultado del experimento y quedan fuera de los análisis de altura.
+
+```{r}
+#| label: m5-faltantes
+
+dat |>
+  filter(Medicion == "M5", Frass.Conc != 100) |>
+  group_by(Frass.Type, Frass.Conc) |>
+  summarise(plantas = n(), `sin altura en M5` = sum(is.na(height_cm)),
+            `% sin altura` = 100 * mean(is.na(height_cm)), .groups = "drop") |>
+  rename(`Tipo de frass` = Frass.Type, `Frass (%)` = Frass.Conc) |>
+  tabla("Plantas sin altura registrada en M5, por tratamiento", digits = 1)
+```
+
+## Distribución de la altura
+
+La forma de la distribución permite evaluar de manera preliminar si hay asimetría, multimodalidad (por ejemplo, un grupo de plantas muy pequeñas) o diferencias de localización entre grupos.
+
+::: {.panel-tabset}
+
+### Global
+
+```{r}
+#| label: dens-global
+
+ggplot(M5u, aes(height_cm)) +
+  geom_density(alpha = 0.5, fill = "#AB123A") +
+  labs(title = "Distribución de la altura en M5", x = "Altura (cm)", y = "Densidad")
+```
+
+### Por suelo donante
+
+```{r}
+#| label: dens-suelo
+
+dens("Soil.F", col_suelo, "Suelo (%)")
+```
+
+### Por concentración de frass
+
+```{r}
+#| label: dens-frass
+
+dens("Frass.F", col_frass, "Frass (%)")
+```
+
+### Por tipo de frass
+
+```{r}
+#| label: dens-tipo
+
+dens("Frass.Type", col_tipo, "Tipo de frass")
+```
+
+:::
+
+## Altura vs suelo donante
+
+El ANOVA de una vía contrasta la hipótesis nula de que la altura media es igual en todas las concentraciones de suelo donante; la prueba de Tukey identifica qué pares difieren, controlando el error por comparaciones múltiples.
+
+```{r}
+#| label: m5-suelo
+
+res_soil <- tryCatch(anova_tukey(M5u, "Soil.F"), error = \(e) NULL)
+```
+
+::: {.panel-tabset}
+
+### Boxplot con letras
+
+```{r}
+#| label: m5-suelo-plot
+
+con_modelo(res_soil, plot_letras(M5u, "Soil.F", col_suelo, res_soil$letras,
+                                 "Suelo donante (%)", "Altura en M5 vs suelo donante"))
+```
+
+### ANOVA
+
+```{r}
+#| label: m5-suelo-anova
+
+con_modelo(res_soil, tab_anova(res_soil$anova, "ANOVA de una vía: altura en M5 según suelo donante"))
+```
+
+### Tukey
+
+```{r}
+#| label: m5-suelo-tukey
+
+con_modelo(res_soil, tabla(res_soil$tukey, "Comparaciones múltiples de Tukey: suelo donante",
+                           digits = 3, scroll = TRUE))
+```
+
+:::
+
+## Altura vs concentración de frass
+
+```{r}
+#| label: m5-frass
+
+res_conc <- tryCatch(anova_tukey(M5u, "Frass.F"), error = \(e) NULL)
+```
+
+::: {.panel-tabset}
+
+### Boxplot con letras
+
+```{r}
+#| label: m5-frass-plot
+
+con_modelo(res_conc, plot_letras(M5u, "Frass.F", col_frass, res_conc$letras,
+                                 "Concentración de frass (%)", "Altura en M5 vs concentración de frass"))
+```
+
+### ANOVA
+
+```{r}
+#| label: m5-frass-anova
+
+con_modelo(res_conc, tab_anova(res_conc$anova, "ANOVA de una vía: altura en M5 según concentración de frass"))
+```
+
+### Tukey
+
+```{r}
+#| label: m5-frass-tukey
+
+con_modelo(res_conc, tabla(res_conc$tukey, "Comparaciones múltiples de Tukey: concentración de frass",
+                           digits = 3, scroll = TRUE))
+```
+
+:::
+
+## Altura vs tipo de frass
+
+```{r}
+#| label: m5-tipo
+
+res_tipo1 <- tryCatch(anova_tukey(M5u, "Frass.Type"), error = \(e) NULL)
+```
+
+::: {.panel-tabset}
+
+### Boxplot con letras
+
+```{r}
+#| label: m5-tipo-plot
+
+con_modelo(res_tipo1, plot_letras(M5u, "Frass.Type", col_tipo, res_tipo1$letras,
+                                  "Tipo de frass", "Altura en M5 vs tipo de frass"))
+```
+
+### ANOVA
+
+```{r}
+#| label: m5-tipo-anova
+
+con_modelo(res_tipo1, tab_anova(res_tipo1$anova, "ANOVA de una vía: altura en M5 según tipo de frass"))
+```
+
+### Tukey
+
+```{r}
+#| label: m5-tipo-tukey
+
+con_modelo(res_tipo1, tabla(res_tipo1$tukey, "Comparaciones múltiples de Tukey: tipo de frass",
+                            digits = 3, scroll = TRUE))
+```
+
+:::
+
+## Concentración × tipo de frass: comparación de modelos
+
+Se comparan modelos lineales mediante el **AIC**: a menor AIC, mejor equilibrio entre ajuste y complejidad. Una diferencia **ΔAIC < 2** indica modelos prácticamente equivalentes. El **peso de Akaike** es la probabilidad relativa de que cada modelo sea el mejor del conjunto.
+
+::: {.callout-important}
+## Los modelos solo son comparables si usan los mismos datos
+El AIC depende del número de observaciones. Por ello los modelos con y sin control se comparan en **dos conjuntos separados**: el conjunto A usa todas las plantas (incluye el control) y el conjunto B usa solo las plantas con frass (sin control).
+:::
+
+```{r}
+#| label: m5-aic
+
+lista_A <- list(
+  "Nulo (intercepto)"        = lm(height_cm ~ 1,          data = M5u),
+  "Suelo donante"            = lm(height_cm ~ Soil.F,     data = M5u),
+  "Concentración de frass"   = lm(height_cm ~ Frass.F,    data = M5u),
+  "Tipo de frass"            = lm(height_cm ~ Frass.Type, data = M5u))
+
+lista_B <- list(
+  "Tipo de frass"                    = lm(height_cm ~ Frass.Type,            data = M5_sc),
+  "Concentración + tipo (aditivo)"   = lm(height_cm ~ Frass.F + Frass.Type,  data = M5_sc),
+  "Concentración × tipo (interacción)" = lm(height_cm ~ Frass.F * Frass.Type, data = M5_sc))
+
+tab_aic <- function(lst) {
+  tibble(Modelo = names(lst),
+         n      = map_int(lst, nobs),
+         parametros = map_int(lst, \(m) as.integer(attr(logLik(m), "df"))),
+         AIC    = map_dbl(lst, AIC)) |>
+    mutate(`ΔAIC` = AIC - min(AIC),
+           `Peso de Akaike` = exp(-0.5 * `ΔAIC`) / sum(exp(-0.5 * `ΔAIC`))) |>
+    arrange(AIC)
+}
+
+m_int <- lista_B[["Concentración × tipo (interacción)"]]
+```
+
+::: {.panel-tabset}
+
+### Conjunto A (todas las plantas)
+
+```{r}
+#| label: m5-aic-A
+
+tabla(tab_aic(lista_A), "Comparación por AIC: efectos principales sobre la altura en M5 (con control)", digits = 2)
+```
+
+### Conjunto B (sin control)
+
+```{r}
+#| label: m5-aic-B
+
+tabla(tab_aic(lista_B), "Comparación por AIC: concentración y tipo de frass en M5 (sin control)", digits = 2)
+```
+
+### Coeficientes del modelo con interacción
+
+Los coeficientes se interpretan respecto de la categoría de referencia (primera concentración y primer tipo de frass); la interacción indica si el efecto de la concentración cambia según el tipo de frass.
+
+```{r}
+#| label: m5-aic-coef
+
+tab_coef(m_int, "Modelo lineal con interacción concentración × tipo de frass (sin control)",
+         scroll = TRUE)
+```
+
+:::
+
+## Efecto de la concentración dentro de cada tipo de frass
+
+Para cada tipo de frass se realiza un ANOVA de una vía con la concentración como factor y su prueba de Tukey. Las letras de agrupamiento son comparables **solo dentro de cada panel**.
+
+```{r}
+#| label: m5-por-tipo
+
+tipos_t <- setdiff(levels(M5u$Frass.Type), "1.Control")
+
+res_por_tipo <- tipos_t |>
+  set_names() |>
+  map(\(t) tryCatch(anova_tukey(M5u |> filter(Frass.Type == t), "Frass.F"),
+                    error = \(e) NULL)) |>
+  compact()
+res_por_tipo <- if (length(res_por_tipo)) res_por_tipo else NULL
+
+letras_tipo <- if (!is.null(res_por_tipo))
+  imap_dfr(res_por_tipo, \(r, tp) mutate(r$letras, Frass.Type = tp)) else NULL
+```
+
+::: {.panel-tabset}
+
+### Gráfica
+
+```{r}
+#| label: m5-por-tipo-plot
+#| fig-height: 6
+#| fig-width: 10
+
+con_modelo(res_por_tipo, {
+  pos <- M5_sc |>
+    filter(Frass.Type %in% names(res_por_tipo)) |>
+    group_by(Frass.Type, nivel = as.character(Frass.F)) |>
+    summarise(media = mean(height_cm), pos = max(height_cm), .groups = "drop") |>
+    left_join(letras_tipo, by = c("Frass.Type", "nivel"))
+
+  ggplot(M5_sc |> filter(Frass.Type %in% names(res_por_tipo)),
+         aes(Frass.F, height_cm, color = Frass.F)) +
+    geom_boxplot(show.legend = FALSE, outlier.shape = NA) +
+    geom_jitter(width = 0.12, alpha = 0.3, size = 1, show.legend = FALSE) +
+    geom_hline(yintercept = mean(M5u$height_cm), color = "red", linetype = "dashed") +
+    geom_point(data = pos, aes(nivel, media), inherit.aes = FALSE,
+               shape = 23, fill = "white", color = "firebrick", size = 3) +
+    geom_text(data = pos, aes(nivel, pos, label = letra), inherit.aes = FALSE,
+              vjust = -0.6, size = 5) +
+    facet_wrap(~ Frass.Type) +
+    scale_color_manual(values = col_frass) +
+    scale_y_continuous(expand = expansion(mult = c(0.02, 0.12))) +
+    labs(title = "Altura en M5 según la concentración, por tipo de frass",
+         subtitle = "Línea roja: media global de M5; letras comparables solo dentro de cada panel",
+         x = "Concentración de frass (%)", y = "Altura (cm)")
+})
+```
+
+### ANOVA por tipo
+
+```{r}
+#| label: m5-por-tipo-anova
+
+con_modelo(res_por_tipo,
+  imap_dfr(res_por_tipo, \(r, tp)
+             tibble::rownames_to_column(as.data.frame(r$anova), "Término") |>
+               mutate(`Tipo de frass` = tp, .before = 1)) |>
+    tabla("ANOVA de una vía por tipo de frass: altura en M5 según concentración", digits = 3))
+```
+
+### Tukey por tipo
+
+```{r}
+#| label: m5-por-tipo-tukey
+
+con_modelo(res_por_tipo,
+  imap_dfr(res_por_tipo, \(r, tp) mutate(r$tukey, `Tipo de frass` = tp, .before = 1)) |>
+    tabla("Comparaciones de Tukey entre concentraciones, por tipo de frass", digits = 3, scroll = TRUE))
+```
+
+:::
+
+## Frass seco vs autoclavado
+
+Se comparan directamente los dos tipos de frass procesado en cada concentración mediante un modelo con interacción (concentración × tipo). La interacción evalúa si la diferencia entre ambos tipos cambia con la dosis; los contrastes por concentración usan el ajuste de Holm.
+
+```{r}
+#| label: m5-seco-auto
+
+M5_sa <- M5u |> filter(Frass.Type %in% c("3.Seco", "4.Autoclavado")) |> droplevels()
+
+m_sa <- if (nrow(M5_sa) > 0 && nlevels(M5_sa$Frass.Type) == 2)
+  tryCatch(lm(height_cm ~ Frass.F * Frass.Type, data = M5_sa), error = \(e) NULL) else NULL
+
+contr_sa <- if (!is.null(m_sa))
+  tryCatch(summary(pairs(emmeans(m_sa, ~ Frass.Type | Frass.F)), by = NULL, adjust = "holm"),
+           error = \(e) NULL) else NULL
+```
+
+::: {.panel-tabset}
+
+### Gráfica
+
+```{r}
+#| label: m5-seco-auto-plot
+
+con_modelo(m_sa,
+  ggplot(M5_sa, aes(Frass.F, height_cm, color = Frass.Type)) +
+    geom_boxplot(outlier.shape = NA, position = position_dodge(0.8)) +
+    geom_point(position = position_jitterdodge(jitter.width = 0.1, dodge.width = 0.8),
+               alpha = 0.3, size = 1) +
+    geom_hline(yintercept = mean(M5u$height_cm), color = "red", linetype = "dashed") +
+    scale_color_manual(values = col_tipo) +
+    labs(title = "Frass seco vs autoclavado: altura en M5",
+         subtitle = "Línea roja: media global de M5",
+         x = "Concentración de frass (%)", y = "Altura (cm)", color = "Tipo de frass"))
+```
+
+### ANOVA
+
+```{r}
+#| label: m5-seco-auto-anova
+
+con_modelo(m_sa, tab_anova(anova(m_sa), "ANOVA: altura en M5, concentración × tipo (seco vs autoclavado)"))
+```
+
+### Contrastes por concentración
+
+```{r}
+#| label: m5-seco-auto-contr
+
+con_modelo(contr_sa,
+  tabla(as.data.frame(contr_sa) |> rename(`Frass (%)` = Frass.F, `Contraste` = contrast),
+        "Seco vs autoclavado en cada concentración (ajuste de Holm)", digits = 3))
+```
+
+:::
+
+# Modelo lineal mixto principal
+
+Se modela la altura en todas las mediciones en función del tipo de frass, la concentración (logaritmo), el tiempo y el suelo donante, con la **planta** (medidas repetidas) y la **réplica** como efectos aleatorios. La tabla de ANOVA evalúa, para cada término, la hipótesis nula de que no tiene efecto sobre la altura; una interacción significativa (por ejemplo, tipo × concentración × tiempo) indica que la trayectoria de crecimiento depende de la combinación de factores y que los efectos principales deben interpretarse con cautela.
+
+```{r}
+#| label: lmm
+
+m1 <- primer_modelo_valido(
+  list(height_cm ~ Frass.Type * logFC * dias10 + Soil.F + (1 | ID) + (1 | Replica),
+       height_cm ~ Frass.Type * logFC + dias10 + Soil.F + (1 | ID) + (1 | Replica),
+       height_cm ~ Frass.Type + logFC + dias10 + Soil.F + (1 | ID) + (1 | Replica)),
+  data = main)
+
+dias_M5 <- median(main$dias10[main$Medicion == "M5"], na.rm = TRUE)
+```
+
+::: {.panel-tabset}
+
+### ANOVA
+
+```{r}
+#| label: lmm-anova
+
+con_modelo(m1, tab_anova(anova(m1), "ANOVA de tipo III (Satterthwaite) para la altura (cm)"))
+```
+
+### Diagnóstico DHARMa
+
+```{r}
+#| label: lmm-diagnostico
+#| fig-height: 5
+#| fig-width: 9
+
+diagnostico(m1)
+```
+
+### Tendencias por tipo de frass
+
+La pendiente indica el cambio esperado en la altura (cm) por cada unidad de aumento en el logaritmo natural de la concentración de frass, evaluado en M5. Una pendiente negativa y significativa sugiere un efecto inhibitorio dependiente de la dosis.
+
+```{r}
+#| label: lmm-tendencias
+
+tend <- if (!is.null(m1))
+  emtrends(m1, ~ Frass.Type, var = "logFC",
+           at = list(dias10 = dias_M5), lmer.df = "satterthwaite") else NULL
+
+con_modelo(tend,
+  tabla(as.data.frame(test(tend)) |>
+          rename_with(\(x) sub("logFC.trend", "Pendiente por log(frass)", x, fixed = TRUE)) |>
+          rename(`Tipo de frass` = Frass.Type),
+        "Pendiente de la altura (cm) por unidad de log(frass) en M5", digits = 3))
+```
+
+### Diferencias entre tipos de frass
+
+Comparaciones por pares entre tipos de frass en cada concentración, evaluadas en M5, con ajuste de Tukey para comparaciones múltiples.
+
+```{r}
+#| label: lmm-pares
+
+em <- if (!is.null(m1))
+  emmeans(m1, ~ Frass.Type | logFC,
+          at = list(logFC = log(c(1, 2, 5, 10, 20)), dias10 = dias_M5),
+          lmer.df = "satterthwaite") else NULL
+
+con_modelo(em,
+  tabla(as.data.frame(pairs(em, adjust = "tukey")) |>
+          mutate(`Frass (%)` = round(exp(logFC)), .before = 1) |>
+          dplyr::select(-logFC),
+        "Diferencias entre tipos de frass por concentración en M5 (ajuste de Tukey)",
+        digits = 3, scroll = TRUE))
+```
+
+### ¿Importa el suelo donante?
+
+Se contrasta, mediante una prueba de razón de verosimilitud, si agregar la interacción suelo × tipo de frass mejora el ajuste. Un valor *p* pequeño indica que el efecto del suelo donante depende del tipo de frass.
+
+```{r}
+#| label: suelo-modelo
+
+m_suelo <- if (!is.null(m1))
+  primer_modelo_valido(list(update(formula(m1), . ~ . + Soil.F:Frass.Type)), data = main) else NULL
+
+con_modelo(m_suelo,
+  tab_anova(anova(m1, m_suelo), "Comparación de modelos: sin vs con la interacción suelo × tipo de frass"))
+
+medias_suelo <- if (!is.null(m1))
+  emmeans(m1, ~ Soil.F, at = list(dias10 = dias_M5), lmer.df = "satterthwaite") else NULL
+
+con_modelo(medias_suelo,
+  tabla(as.data.frame(medias_suelo) |> rename(`Suelo (%)` = Soil.F),
+        "Medias marginales estimadas de altura (cm) por suelo donante en M5", digits = 2))
+```
+
+:::
+
+# Comparación de cada tratamiento contra el control (Dunnett, M5)
+
+La prueba de Dunnett compara cada tratamiento (tipo × concentración) con el control, controlando la tasa de error en comparaciones múltiples. En el gráfico, un intervalo que **no cruza la línea vertical en 0** indica una diferencia significativa respecto del control; los puntos a la derecha de 0 superan al control y los de la izquierda quedan por debajo.
+
+```{r}
+#| label: dunnett
+
+M5_trat <- M5_exp |>
+  mutate(Trat = factor(paste(Frass.Type, Frass.Conc, sep = "_")),
+         Trat = relevel(Trat, ref = "1.Control_0")) |>
+  droplevels()
+
+m5 <- primer_modelo_valido(
+  list(height_cm ~ Trat + Soil.F + (1 | Replica),
+       height_cm ~ Trat + (1 | Replica)),
+  data = M5_trat)
+
+dun <- if (!is.null(m5))
+  tryCatch(contrast(emmeans(m5, ~ Trat, lmer.df = "satterthwaite"), "trt.vs.ctrl", ref = 1),
+           error = \(e) NULL) else NULL
+
+dun_df <- if (!is.null(dun))
+  summary(dun, infer = c(TRUE, TRUE)) |>
+    as.data.frame() |>
+    mutate(contrast = as.character(contrast)) |>
+    separate(contrast, into = c("trat", "ref"), sep = " - ", extra = "merge") |>
+    separate(trat, into = c("Frass.Type", "Frass.Conc"), sep = "_", convert = TRUE) |>
+    mutate(Significativo = ifelse(p.value < 0.05, "p < 0.05", "p ≥ 0.05")) else NULL
+```
+
+::: {.panel-tabset}
+
+### Forest plot
+
+```{r}
+#| label: dunnett-forest
+#| fig-height: 6
+#| fig-width: 9
+
+con_modelo(dun_df,
+  ggplot(dun_df, aes(estimate, factor(Frass.Conc), color = Frass.Type, shape = Significativo)) +
+    geom_vline(xintercept = 0, linetype = "dashed") +
+    geom_pointrange(aes(xmin = lower.CL, xmax = upper.CL), size = 0.7) +
+    facet_grid(Frass.Type ~ ., scales = "free_y", space = "free_y") +
+    scale_color_manual(values = col_tipo, guide = "none") +
+    scale_shape_manual(values = c("p < 0.05" = 16, "p ≥ 0.05" = 1), name = "Dunnett") +
+    labs(title = "Diferencia en altura (M5) respecto del control",
+         subtitle = "Estimación e IC del 95 % ajustado (Dunnett)",
+         x = "Diferencia vs control (cm)", y = "Concentración de frass (%)"))
+```
+
+### Tabla de contrastes
+
+```{r}
+#| label: dunnett-tabla
+
+con_modelo(dun_df,
+  dun_df |>
+    transmute(`Tipo de frass` = Frass.Type, `Frass (%)` = Frass.Conc,
+              `Diferencia (cm)` = estimate, EE = SE, gl = df,
+              `IC95 inf.` = lower.CL, `IC95 sup.` = upper.CL,
+              t = t.ratio, `Valor p` = p.value) |>
+    tabla("Contrastes de Dunnett contra el control (M5)", digits = 3))
+```
+
+### Diagnóstico DHARMa
+
+```{r}
+#| label: dunnett-diag
+#| fig-height: 5
+#| fig-width: 9
+
+diagnostico(m5)
+```
+
+:::
+
+# Tasa de crecimiento absoluto (AGR)
+
+La tasa de crecimiento absoluto de cada planta se define como
+
+$$\mathrm{AGR}=\frac{\mathrm{Altura}_{M5}-\mathrm{Altura}_{M1}}{\mathrm{días}_{M5}-\mathrm{días}_{M1}}\quad(\mathrm{cm\ día^{-1}}).$$
+
+Resume en una sola cifra por planta la velocidad de crecimiento entre la primera y la última medición, y no requiere transformaciones logarítmicas aun cuando existan alturas nulas. Solo se incluyen plantas con altura en M1 y M5.
+
+```{r}
+#| label: agr-datos
+
+agr <- pl |>
+  filter(Soil < 100, Frass.Conc <= 20, is.finite(AGR), d_M5 > d_M1) |>
+  droplevels()
+
+agr_m <- agr |> filter(Frass.Conc > 0) |> droplevels()
+
+m_agr <- primer_modelo_valido(
+  list(AGR ~ Frass.Type * logFC + Soil.F + (1 | Replica),
+       AGR ~ Frass.Type + logFC + Soil.F + (1 | Replica),
+       AGR ~ Frass.Type + logFC + (1 | Replica)),
+  data = agr_m)
+```
+
+::: {.panel-tabset}
+
+### Gráfica
+
+```{r}
+#| label: agr-grafica
+#| fig-height: 6
+#| fig-width: 10
+
+ggplot(agr, aes(Frass.F, AGR, fill = Frass.Type)) +
+  geom_violin(position = position_dodge(0.8), alpha = 0.35, color = NA, scale = "width") +
+  geom_boxplot(width = 0.18, position = position_dodge(0.8), outlier.shape = NA, alpha = 0.8) +
+  geom_point(position = position_jitterdodge(jitter.width = 0.08, dodge.width = 0.8),
+             alpha = 0.35, size = 1) +
+  scale_fill_manual(values = col_tipo) +
+  labs(title = "Tasa de crecimiento absoluto (M1 a M5)",
+       subtitle = "Violín: distribución; caja: mediana y cuartiles; puntos: plantas individuales",
+       x = "Concentración de frass (%)", y = "AGR (cm día⁻¹)", fill = "Tipo de frass")
+```
+
+### Tabla resumen
+
+```{r}
+#| label: agr-tabla
+
+agr |>
+  group_by(Frass.Type, Frass.Conc) |>
+  summarise(n = n(), `AGR (media ± EE, cm/día)` = fmt_ee(AGR, 3), .groups = "drop") |>
+  rename(`Tipo de frass` = Frass.Type, `Frass (%)` = Frass.Conc) |>
+  tabla("AGR por tipo y concentración de frass")
+```
+
+### Modelo (ANOVA)
+
+El modelo evalúa si la tasa de crecimiento por planta varía con el tipo de frass, la concentración (log) y el suelo donante, con la réplica como efecto aleatorio.
+
+```{r}
+#| label: agr-anova
+
+con_modelo(m_agr, tab_anova(anova(m_agr), "ANOVA (Satterthwaite) de la AGR"))
+```
+
+### Diagnóstico DHARMa
+
+```{r}
+#| label: agr-diag
+#| fig-height: 5
+#| fig-width: 9
+
+diagnostico(m_agr)
+```
+
+:::
+
+# Área bajo la curva de crecimiento (AUC)
+
+El AUC integra la altura a lo largo del tiempo (regla del trapecio, cm × día) y sintetiza el crecimiento acumulado de cada planta. Para que los valores sean comparables, el análisis principal usa solo las plantas con las **cinco mediciones**; la tabla siguiente cuantifica cuántas plantas se pierden por tratamiento por esta restricción.
+
+```{r}
+#| label: auc
+
+n_med_max <- n_distinct(growth_long$Medicion)   # M1..M5
+
+auc_all <- dat_exp |>
+  filter(!is.na(height_cm)) |>
+  arrange(ID, dias) |>
+  group_by(ID, Replica, Soil.F, Frass.Type, Frass.Conc) |>
+  summarise(n_med = n(),
+            span  = max(dias) - min(dias),
+            AUC   = sum(diff(dias) * (head(height_cm, -1) + tail(height_cm, -1)) / 2),
+            .groups = "drop") |>
+  filter(n_med >= 3) |>                      # mínimo para integrar una curva
+  mutate(altura_media = AUC / span)          # AUC por día observado: comparable entre plantas
+
+# Análisis principal: plantas con todas las mediciones
+auc <- auc_all |>
+  filter(n_med == n_med_max, Frass.Conc > 0) |>
+  mutate(logFC = log(Frass.Conc)) |>
+  droplevels()
+
+m_auc <- primer_modelo_valido(
+  list(AUC ~ Frass.Type * logFC + Soil.F + (1 | Replica),
+       AUC ~ Frass.Type + logFC + Soil.F + (1 | Replica),
+       AUC ~ Frass.Type + logFC + (1 | Replica)),
+  data = auc)
+
+# Sensibilidad: incluye plantas con 3 o 4 mediciones (altura media ponderada en el tiempo)
+auc_s <- auc_all |> filter(Frass.Conc > 0) |> mutate(logFC = log(Frass.Conc)) |> droplevels()
+
+m_auc_s <- primer_modelo_valido(
+  list(altura_media ~ Frass.Type * logFC + Soil.F + (1 | Replica),
+       altura_media ~ Frass.Type + logFC + Soil.F + (1 | Replica),
+       altura_media ~ Frass.Type + logFC + (1 | Replica)),
+  data = auc_s)
+```
+
+::: {.panel-tabset}
+
+### Gráfica
+
+```{r}
+#| label: auc-grafica
+
+ggplot(auc, aes(factor(Frass.Conc), AUC, fill = Frass.Type)) +
+  geom_boxplot(alpha = 0.7, outlier.shape = NA) +
+  geom_point(position = position_jitterdodge(jitter.width = 0.12, dodge.width = 0.75),
+             alpha = 0.35, size = 1) +
+  scale_fill_manual(values = col_tipo) +
+  labs(title = "Área bajo la curva de altura", x = "Concentración de frass (%)",
+       y = "cm × día", fill = "Tipo de frass")
+```
+
+### Plantas disponibles
+
+```{r}
+#| label: auc-plantas
+
+dat_exp |>
+  distinct(ID, Frass.Type, Frass.Conc) |>
+  count(Frass.Type, Frass.Conc, name = "plantas") |>
+  left_join(auc_all |> group_by(Frass.Type, Frass.Conc) |>
+              summarise(con_AUC = n(), completas = sum(n_med == n_med_max), .groups = "drop"),
+            by = c("Frass.Type", "Frass.Conc")) |>
+  mutate(across(c(con_AUC, completas), \(x) replace_na(x, 0L))) |>
+  rename(`Tipo de frass` = Frass.Type, `Frass (%)` = Frass.Conc,
+         `Plantas totales` = plantas, `Con AUC (≥ 3 med.)` = con_AUC,
+         `Con las 5 mediciones` = completas) |>
+  tabla("Plantas por tratamiento: totales, con AUC y con todas las mediciones")
+```
+
+### Modelo principal
+
+```{r}
+#| label: auc-anova
+
+con_modelo(m_auc, tab_anova(anova(m_auc), "ANOVA (Satterthwaite) del AUC (plantas con 5 mediciones)"))
+```
+
+### Sensibilidad
+
+Si las conclusiones de este modelo coinciden con las del modelo principal, la restricción a plantas completas no sesga el resultado.
+
+```{r}
+#| label: auc-sensibilidad
+
+con_modelo(m_auc_s,
+  tab_anova(anova(m_auc_s), "ANOVA de la altura media ponderada en el tiempo (plantas con ≥ 3 mediciones)"))
+```
+
+### Diagnóstico DHARMa
+
+```{r}
+#| label: auc-diag
+#| fig-height: 5
+#| fig-width: 9
+
+diagnostico(m_auc)
+```
+
+:::
+## Modelos con concentración sin transformar (`Frass.Conc`) vs. escala logarítmica (`logFC`)
+
+Se conservan los modelos en escala logarítmica (`logFC`) y se ajustan sus equivalentes con la concentración en porcentaje directo (`Frass.Conc`) para comparar ambas parametrizaciones.
+```{r}
+#| label: modelos-sin-log
+
+# LMM longitudinal con concentración sin log
+m1_sin_log <- primer_modelo_valido(
+  list(height_cm ~ Frass.Type * Frass.Conc * dias10 + Soil.F + (1 | ID) + (1 | Replica),
+       height_cm ~ Frass.Type * Frass.Conc + dias10 + Soil.F + (1 | ID) + (1 | Replica),
+       height_cm ~ Frass.Type + Frass.Conc + dias10 + Soil.F + (1 | ID) + (1 | Replica)),
+  data = main)
+
+# AGR y AUC con concentración sin log
+m_agr_sin_log <- primer_modelo_valido(
+  list(AGR ~ Frass.Type * Frass.Conc + Soil.F + (1 | Replica),
+       AGR ~ Frass.Type + Frass.Conc + Soil.F + (1 | Replica),
+       AGR ~ Frass.Type + Frass.Conc + (1 | Replica)),
+  data = agr_m)
+
+m_auc_sin_log <- primer_modelo_valido(
+  list(AUC ~ Frass.Type * Frass.Conc + Soil.F + (1 | Replica),
+       AUC ~ Frass.Type + Frass.Conc + Soil.F + (1 | Replica),
+       AUC ~ Frass.Type + Frass.Conc + (1 | Replica)),
+  data = auc)
+```
+
+::: {.panel-tabset}
+
+### ANOVA LMM (sin log)
+
+```{r}
+#| label: lmm-sin-log-anova
+
+con_modelo(m1_sin_log,
+  tab_anova(anova(m1_sin_log), "ANOVA de tipo III (Satterthwaite) para la altura usando Frass.Conc (%)"))
+```
+
+### Pendientes en M5 (sin log)
+
+```{r}
+#| label: lmm-sin-log-tend
+
+tend_sin_log <- if (!is.null(m1_sin_log))
+  emtrends(m1_sin_log, ~ Frass.Type, var = "Frass.Conc",
+           at = list(dias10 = dias_M5), lmer.df = "satterthwaite") else NULL
+
+con_modelo(tend_sin_log,
+  tabla(as.data.frame(test(tend_sin_log)) |>
+          rename_with(\(x) sub("Frass.Conc.trend", "Pendiente por % frass", x, fixed = TRUE)) |>
+          rename(`Tipo de frass` = Frass.Type),
+        "Pendiente de la altura (cm) por cada 1 % de frass en M5 (sin log)", digits = 3))
+```
+
+### Comparación AIC (`logFC` vs. `Frass.Conc`)
+
+```{r}
+#| label: comp-log-vs-sin-log
+
+modelos_comp <- list(
+  "LMM altura: logFC"      = m1,
+  "LMM altura: Frass.Conc" = m1_sin_log,
+  "AGR: logFC"             = m_agr,
+  "AGR: Frass.Conc"        = m_agr_sin_log,
+  "AUC: logFC"             = m_auc,
+  "AUC: Frass.Conc"        = m_auc_sin_log
+) |> compact()
+
+if (length(modelos_comp) > 0) {
+  tabla(
+    tibble(
+      Modelo = names(modelos_comp),
+      n      = map_int(modelos_comp, nobs),
+      AIC    = map_dbl(modelos_comp, AIC)
+    ),
+    "Comparación de AIC entre modelos con logFC y con concentración sin log",
+    digits = 2
+  )
+}
+```
+En m1_sin_log, la pendiente de Frass.Conc se interpreta directamente como cm de altura por cada punto porcentual (+1 %) de frass, lo cual suele ser muy intuitivo en discusiones agronómicas, mientras que logFC captura rendimientos decrecientes o cambios proporcionales a dosis bajas.
+:::
+
+# Hongos
+
+Se describe la proporción de plantas con presencia de hongos a lo largo del tiempo y se modela la probabilidad de presencia con un GLMM binomial (planta y réplica como efectos aleatorios). Si el modelo presenta separación o no converge, se utiliza como respaldo la **incidencia por planta** (presencia en al menos una medición) con corrección de Firth.
+
+```{r}
+#| label: hongos-datos
+
+hongos    <- dat_exp |> filter(!is.na(fungi))
+hongos_pl <- pl |>
+  filter(Soil < 100, Frass.Conc <= 20, !is.na(hongo)) |>
+  mutate(hongo = as.integer(hongo)) |>
+  droplevels()
+
+aj_hongos <- ajusta_binomial(
+  fungi ~ Frass.Type * dias10 + (1 | ID) + (1 | Replica),
+  data = hongos,
+  f_fija = hongo ~ Frass.Type, data_fija = hongos_pl)
+m_hongos <- aj_hongos$modelo
+
+cat("Modelo reportado:", aj_hongos$tipo, "\n")
+```
+
+::: {.panel-tabset}
+
+### Gráfica
+
+```{r}
+#| label: hongos-grafica
+
+ggplot(hongos, aes(dias, fungi, color = Frass.Type)) +
+  stat_summary(fun = mean, geom = "line", linewidth = 1.1) +
+  stat_summary(fun.data = mean_se, geom = "pointrange") +
+  scale_color_manual(values = col_tipo) +
+  labs(title = "Presencia de hongos en el tiempo", x = "Días desde la siembra",
+       y = "Proporción de plantas con hongos", color = "Tipo de frass")
+```
+
+### Incidencia por tratamiento
+
+```{r}
+#| label: hongos-tabla
+
+hongos_pl |>
+  group_by(Frass.Type) |>
+  summarise(n = n(), `Plantas con hongos` = sum(hongo),
+            `Incidencia (%)` = 100 * mean(hongo), .groups = "drop") |>
+  rename(`Tipo de frass` = Frass.Type) |>
+  tabla("Incidencia de hongos por tipo de frass (al menos una medición con presencia)", digits = 1)
+```
+
+### Presencia en M5
+
+Distribución de plantas con y sin hongos en la última medición (M5). La asociación entre presencia de hongos y tratamiento se evalúa con la **prueba exacta de Fisher** (valor *p* por simulación); un valor *p* pequeño indica que la proporción de plantas con hongos difiere entre los grupos.
+
+```{r}
+#| label: hongos-m5
+#| fig-height: 4.5
+
+M5f <- M5u |> filter(!is.na(fungi.F))
+
+ggplot(M5f, aes(fungi.F, fill = Frass.Type)) +
+  geom_bar(color = "black") +
+  scale_fill_manual(values = col_tipo) +
+  labs(title = "Hongos en M5 por tipo de frass", x = "Hongos", y = "Número de plantas",
+       fill = "Tipo de frass")
+
+ggplot(M5f, aes(fungi.F, fill = Frass.F)) +
+  geom_bar(color = "black") +
+  scale_fill_manual(values = col_frass) +
+  labs(title = "Hongos en M5 por concentración de frass", x = "Hongos", y = "Número de plantas",
+       fill = "Frass (%)")
+
+fisher_p <- function(v) tryCatch(
+  fisher.test(table(M5f$fungi.F, M5f[[v]]), simulate.p.value = TRUE, B = 1e4)$p.value,
+  error = \(e) NA_real_)
+
+tabla(tibble(Factor = c("Tipo de frass", "Concentración de frass"),
+             `Valor p (Fisher, simulado)` = c(fisher_p("Frass.Type"), fisher_p("Frass.F"))),
+      "Asociación entre presencia de hongos en M5 y el tratamiento", digits = 3)
+```
+
+### Modelo (OR)
+
+```{r}
+#| label: hongos-coef
+
+con_modelo(m_hongos,
+  tab_coef(m_hongos, "Modelo de presencia de hongos: coeficientes y razones de momios (OR)",
+           exp_label = "OR"))
+```
+
+### Diagnóstico DHARMa
+
+```{r}
+#| label: hongos-diag
+#| fig-height: 5
+#| fig-width: 9
+
+diagnostico(m_hongos)
+```
+
+:::
+
+## ¿Se asocia la presencia de hongos con la altura?
+
+Se compara el modelo de altura con y sin el factor de presencia de hongos. Se trata de una asociación **observacional**, ya que el hongo se registra en la misma planta y fecha que la altura; no permite inferir causalidad.
+
+```{r}
+#| label: hongos-altura
+
+main_f <- main |> filter(!is.na(fungi.F))
+
+m_h0 <- primer_modelo_valido(
+  list(height_cm ~ Frass.Type * logFC * dias10 + Soil.F + (1 | ID) + (1 | Replica),
+       height_cm ~ Frass.Type * logFC + dias10 + Soil.F + (1 | ID) + (1 | Replica)),
+  data = main_f)
+
+m_h1 <- if (!is.null(m_h0))
+  primer_modelo_valido(list(update(formula(m_h0), . ~ . + fungi.F)), data = main_f) else NULL
+
+con_modelo(m_h1, tab_anova(anova(m_h0, m_h1), "Comparación de modelos de altura: sin vs con presencia de hongos"))
+con_modelo(m_h1, tab_coef(m_h1, "Efecto estimado de la presencia de hongos sobre la altura (cm)",
+                          terminos = "fungi.FPresencia"))
+```
+
+# Hojas del collar
+
+El número de hojas del collar es una variable de conteo y se modela con un GLMM de Poisson (liga log). Los coeficientes exponenciados se interpretan como **razones de tasas** (RR): un valor mayor que 1 indica más hojas por planta que la categoría de referencia. Se verifica además la **dispersión**: una razón mayor que 1 con *p* significativo indica sobredispersión (la varianza supera a la media; convendría un modelo binomial negativo), y una razón menor que 1 indica subdispersión (el modelo de Poisson es conservador y sobreestima los errores estándar).
+
+```{r}
+#| label: hojas-modelo
+
+hojas <- main |> filter(!is.na(collar_leaves))
+
+m_hojas <- tryCatch(
+  suppressWarnings(glmer(collar_leaves ~ Frass.Type * logFC + dias10 + Soil.F +
+                           (1 | ID) + (1 | Replica),
+                         family = poisson, data = hojas,
+                         control = glmerControl(optimizer = "bobyqa",
+                                                optCtrl = list(maxfun = 1e5)))),
+  error = \(e) NULL)
+```
+
+::: {.panel-tabset}
+
+### Evolución en el tiempo
+
+```{r}
+#| label: hojas-tiempo
+#| fig-height: 6
+#| fig-width: 10
+
+ggplot(dat_exp |> filter(!is.na(collar_leaves)),
+       aes(dias, collar_leaves, color = Frass.F, group = Frass.F)) +
+  stat_summary(fun = mean, geom = "line", linewidth = 1) +
+  stat_summary(fun.data = mean_se, geom = "pointrange") +
+  facet_wrap(~ Frass.Type) +
+  scale_color_manual(values = col_frass) +
+  labs(title = "Hojas del collar en el tiempo (media ± EE)",
+       x = "Días desde la siembra", y = "Número de hojas del collar", color = "Frass (%)")
+```
+
+### Conteo final (M5)
+
+```{r}
+#| label: hojas-final
+
+ggplot(dat_exp |> filter(Medicion == "M5", !is.na(collar_leaves)),
+       aes(Frass.F, collar_leaves, fill = Frass.Type)) +
+  stat_summary(fun = mean, geom = "col", position = position_dodge(0.9),
+               color = "black", alpha = 0.8) +
+  stat_summary(fun.data = mean_se, geom = "errorbar",
+               position = position_dodge(0.9), width = 0.25) +
+  geom_point(position = position_jitterdodge(jitter.width = 0.1, dodge.width = 0.9),
+             alpha = 0.3, size = 1) +
+  scale_fill_manual(values = col_tipo) +
+  labs(title = "Hojas del collar en M5 (media ± EE)",
+       x = "Concentración de frass (%)", y = "Número de hojas del collar",
+       fill = "Tipo de frass")
+```
+
+### Modelo (RR)
+
+```{r}
+#| label: hojas-coef
+
+con_modelo(m_hojas,
+  tab_coef(m_hojas, "GLMM de Poisson para hojas del collar: coeficientes y razones de tasas (RR)",
+           exp_label = "RR"))
+```
+
+### Diagnóstico
+
+```{r}
+#| label: hojas-diag
+#| fig-height: 5
+#| fig-width: 9
+
+con_modelo(m_hojas, {
+  td <- tryCatch(testDispersion(simulateResiduals(m_hojas, n = 250, seed = 123), plot = FALSE),
+                 error = \(e) NULL)
+  if (!is.null(td))
+    print(tabla(tibble(`Razón de dispersión` = unname(td$statistic), `Valor p` = td$p.value),
+                "Prueba de dispersión (DHARMa)", digits = 3))
+})
+diagnostico(m_hojas)
+```
+
+:::
+
+# Curva dosis-respuesta con `drc`
+
+Se ajusta, por tipo de frass, una curva dosis-respuesta a la altura en M5. Respecto de un ajuste ingenuo, (1) los **controles (dosis 0)** se incluyen en cada tipo para anclar el límite superior; (2) se evalúan varias familias que admiten respuestas crecientes (`LL.4`, `W1.4`, `W2.4`, `MM.3`, `LL.3`) y se conserva la de menor AIC que converja; (3) se prueba formalmente si **existe efecto de la dosis** (`noEffect`) y la dosis efectiva al 50 % (**ED50**, en % de frass) solo se reporta cuando lo hay. Si el paquete `drc` no está instalado, el bloque se omite sin afectar el resto del documento.
+
+```{r}
+#| label: drc
+#| eval: !expr requireNamespace("drc", quietly = TRUE)
+
+# Se usa drc:: sin library(drc) para que MASS no enmascare dplyr::select
+
+tipos_frass <- setdiff(levels(M5_exp$Frass.Type), "1.Control")
+ctrl_M5     <- M5_exp |> filter(Frass.Conc == 0)
+
+dr_data <- tipos_frass |>
+  set_names() |>
+  map(\(t) bind_rows(M5_exp |> filter(Frass.Type == t), ctrl_M5))
+
+ajusta_dr <- function(d) {
+  # Familias de 4 parámetros (límite inferior libre) y Michaelis-Menten: sirven
+  # para respuestas crecientes con línea base distinta de cero.
+  familias <- list(LL.4 = drc::LL.4(), W1.4 = drc::W1.4(), W2.4 = drc::W2.4(),
+                   MM.3 = drc::MM.3(), LL.3 = drc::LL.3())
+  ajustes <- map(familias, \(f) tryCatch(
+    suppressWarnings(drc::drm(height_cm ~ Frass.Conc, data = d, fct = f,
+                              control = drc::drmc(maxIt = 1000, errorm = FALSE))),
+    error = \(e) NULL)) |>
+    compact()
+  if (length(ajustes) == 0) return(NULL)
+  mejor <- names(which.min(map_dbl(ajustes, AIC)))
+  list(modelo = mejor, fit = ajustes[[mejor]])
+}
+
+resultado_dr <- imap_dfr(dr_data, \(d, tipo) {
+  a <- ajusta_dr(d)
+  if (is.null(a)) {
+    return(tibble(`Tipo de frass` = tipo, Modelo = NA_character_,
+                  `Valor p (sin efecto)` = NA_real_, ED50 = NA_real_,
+                  `IC95 inf.` = NA_real_, `IC95 sup.` = NA_real_,
+                  Nota = "ninguna familia convergió"))
+  }
+  p  <- tryCatch(unname(drc::noEffect(a$fit)[3]), error = \(e) NA_real_)
+  ed <- if (isTRUE(p < 0.05))
+    tryCatch(drc::ED(a$fit, 50, interval = "delta", display = FALSE),
+             error = \(e) NULL) else NULL
+  tibble(`Tipo de frass` = tipo, Modelo = a$modelo, `Valor p (sin efecto)` = p,
+         ED50        = if (is.null(ed)) NA_real_ else ed[1, "Estimate"],
+         `IC95 inf.` = if (is.null(ed)) NA_real_ else ed[1, "Lower"],
+         `IC95 sup.` = if (is.null(ed)) NA_real_ else ed[1, "Upper"],
+         Nota = case_when(is.na(p)    ~ "no se pudo probar el efecto de la dosis",
+                          p >= 0.05   ~ "sin respuesta dosis-dependiente (ED50 no se reporta)",
+                          is.null(ed) ~ "ED50 no estimable",
+                          TRUE        ~ "ok"))
+})
+
+tabla(resultado_dr, "Dosis-respuesta en M5 por tipo de frass (ED50 en % de frass)", digits = 3)
+```
+
+
+# Mortalidad
+Se evalúa la mortalidad acumulada al término del experimento (plantas sin altura registrada en M5, diferenciando aquellas que nunca emergieron de las que emergieron pero no llegaron a M5) y la mortalidad "post-emergencia" (entre plantas emergidas).
+
+```{r}
+#| label: mortalidad-datos
+
+mort_pl <- pl |>
+  mutate(
+    no_emergio   = as.integer(emergio == 0),
+    post_emerg   = as.integer(emergio == 1 & is.na(h_M5)),
+    murio_M5     = as.integer(is.na(h_M5)),
+    mort_post_VE = ifelse(emergio == 1, as.integer(is.na(h_M5)), NA_integer_)
+  )
+
+mort_exp <- mort_pl |>
+  filter(Soil < 100, Frass.Conc <= 20) |>
+  droplevels()
+
+mort_m <- mort_exp |>
+  filter(Frass.Conc > 0) |>
+  droplevels()
+
+# Modelo binomial para mortalidad total en M5 (con respaldo de Firth si hay separación)
+aj_mort_M5 <- ajusta_binomial(
+  murio_M5 ~ Frass.Type * logFC + Soil.F + (1 | Replica),
+  data   = mort_m,
+  f_fija = murio_M5 ~ Frass.Type * logFC + Soil.F
+)
+m_mort_M5 <- aj_mort_M5$modelo
+
+# Modelo binomial para mortalidad post-emergencia (solo plantas emergidas)
+mort_post_m <- mort_m |> filter(!is.na(mort_post_VE)) |> droplevels()
+
+aj_mort_post <- ajusta_binomial(
+  mort_post_VE ~ Frass.Type * logFC + Soil.F + (1 | Replica),
+  data   = mort_post_m,
+  f_fija = mort_post_VE ~ Frass.Type * logFC + Soil.F
+)
+m_mort_post <- aj_mort_post$modelo
+
+cat("Mortalidad M5 — modelo reportado:", aj_mort_M5$tipo, "\n")
+cat("Mortalidad post-emergencia — modelo reportado:", aj_mort_post$tipo, "\n")
+```
+
+::: {.panel-tabset}
+
+### Tabla descriptiva
+
+```{r}
+#| label: mortalidad-tabla
+
+mort_exp |>
+  group_by(Frass.Type, Frass.F) |>
+  summarise(
+    n = n(),
+    `No emergieron`            = sum(no_emergio),
+    `Emergieron sin M5`        = sum(post_emerg),
+    `Mortalidad M5 (%)`        = 100 * mean(murio_M5),
+    `Mort. post-emergencia (%)` = if (all(is.na(mort_post_VE))) NA_real_
+                                 else 100 * mean(mort_post_VE, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  rename(`Tipo de frass` = Frass.Type, `Frass (%)` = Frass.F) |>
+  tabla("Mortalidad acumulada en M5 y mortalidad post-emergencia por tratamiento", digits = 1)
+```
+
+### Gráfica
+
+```{r}
+#| label: mortalidad-grafica
+#| fig-height: 5.5
+#| fig-width: 9
+
+ggplot(mort_exp, aes(Frass.F, murio_M5, fill = Frass.Type)) +
+  stat_summary(fun = mean, geom = "col", position = position_dodge(0.9), color = "black") +
+  stat_summary(fun.data = mean_se, geom = "errorbar",
+               position = position_dodge(0.9), width = 0.25) +
+  scale_fill_manual(values = col_tipo) +
+  labs(title = "Proporción de plantas sin medición válida en M5 (mortalidad / no emergencia)",
+       subtitle = "Barras: proporción observada; líneas: ± EE",
+       x = "Concentración de frass (%)", y = "Proporción", fill = "Tipo de frass")
+```
+
+### Modelo mortalidad M5 (OR)
+
+```{r}
+#| label: mortalidad-m5-coef
+
+con_modelo(m_mort_M5,
+  tab_coef(m_mort_M5, "Modelo de mortalidad en M5: coeficientes y razones de momios (OR)",
+           exp_label = "OR"))
+```
+
+### Modelo post-emergencia (OR)
+
+```{r}
+#| label: mortalidad-post-coef
+
+con_modelo(m_mort_post,
+  tab_coef(m_mort_post, "Modelo de mortalidad post-emergencia: coeficientes y OR",
+           exp_label = "OR"))
+```
+
+### Diagnóstico DHARMa
+
+```{r}
+#| label: mortalidad-diag
+#| fig-height: 5
+#| fig-width: 9
+
+diagnostico(m_mort_M5)
+```
+
+:::
+```
+
+# Reproducibilidad
+
+::: {.panel-tabset}
+
+### Paquetes y versiones
+
+```{r}
+#| label: sesion
+
+sessionInfo()
+```
+
+:::
